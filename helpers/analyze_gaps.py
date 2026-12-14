@@ -27,7 +27,7 @@ def extract_cis_ids_from_json(json_dir: str) -> set[str]:
     return cis_ids
 
 
-def extract_existing_scripts(scripts_dir: str, script_type: str) -> set[str]:
+def extract_existing_scripts(scripts_dir: str | Path) -> set[str]:
     """Extract CIS IDs from existing script filenames."""
     script_ids = set()
     scripts_dir_path = Path(scripts_dir)
@@ -64,11 +64,11 @@ def analyze_gaps():
     print(f"Found {len(json_cis_ids)} unique CIS IDs in JSON files")
 
     print("\nExtracting existing audit scripts...")
-    audit_cis_ids = extract_existing_scripts(audit_dir, "audit")
+    audit_cis_ids = extract_existing_scripts(audit_dir)
     print(f"Found {len(audit_cis_ids)} CIS IDs with audit scripts")
 
     print("\nExtracting existing remediation scripts...")
-    remediation_cis_ids = extract_existing_scripts(remediation_dir, "remediate")
+    remediation_cis_ids = extract_existing_scripts(remediation_dir)
     print(f"Found {len(remediation_cis_ids)} CIS IDs with remediation scripts")
 
     # Find missing audit scripts
