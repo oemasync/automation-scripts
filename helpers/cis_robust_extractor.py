@@ -46,16 +46,59 @@ class CISRobustExtractor:
     START_PAGE = 39
     END_PAGE = 1288
 
+    # Section header literals (used in several places; keep in sync here)
+    AUDIT_HEADER = "Audit:"
+    REMEDIATION_HEADER = "Remediation:"
+    DEFAULT_VALUE_HEADER = "Default Value:"
+
     # Section headers (as they appear in PDF)
     SECTION_HEADERS = [
         "Profile Applicability:",
         "Description:",
         "Rationale:",
         "Impact:",
-        "Audit:",
-        "Remediation:",
-        "Default Value:",
+        AUDIT_HEADER,
+        REMEDIATION_HEADER,
+        DEFAULT_VALUE_HEADER,
     ]
+
+    # Map section header text (as it appears in the PDF) to section key.
+    HEADER_TO_SECTION = {
+        "Description:": "description",
+        "Rationale:": "rationale",
+        "Impact:": "impact",
+        AUDIT_HEADER: "audit",
+        REMEDIATION_HEADER: "remediation",
+        DEFAULT_VALUE_HEADER: "default_value",
+    }
+
+    # Fallback regex patterns (used only for still-empty sections).
+    # Built from the header constants above (headers have no regex specials).
+    FALLBACK_PATTERNS = {
+        "description": (
+            r"Description:\s*\n(.*?)(?=\n\s*(?:Rationale:|Impact:|"
+            rf"{AUDIT_HEADER}|{REMEDIATION_HEADER}|{DEFAULT_VALUE_HEADER}|$))"
+        ),
+        "rationale": (
+            r"Rationale:\s*\n(.*?)(?=\n\s*(?:Impact:|"
+            rf"{AUDIT_HEADER}|{REMEDIATION_HEADER}|{DEFAULT_VALUE_HEADER}|$))"
+        ),
+        "impact": (
+            r"Impact:\s*\n(.*?)(?=\n\s*(?:"
+            rf"{AUDIT_HEADER}|{REMEDIATION_HEADER}|{DEFAULT_VALUE_HEADER}|$))"
+        ),
+        "audit": (
+            rf"{AUDIT_HEADER}\s*\n(.*?)(?=\n\s*(?:{REMEDIATION_HEADER}|"
+            rf"{DEFAULT_VALUE_HEADER}|$))"
+        ),
+        "remediation": (
+            rf"{REMEDIATION_HEADER}\s*\n(.*?)(?=\n\s*(?:{DEFAULT_VALUE_HEADER}|$))"
+        ),
+        "default_value": (
+            rf"{DEFAULT_VALUE_HEADER}\s*\n(.*?)(?=\n\s*(?:References:|"
+            r"Additional Information:|$))"
+        ),
+    }
 
     # Regex pattern for recommendation start
     # Matches: "1.1.1 (L1) Ensure 'Enforce password history' is set to
@@ -275,9 +318,9 @@ class CISRobustExtractor:
                 # it's likely still part of the current recommendation
                 # (e.g., CIS Controls section)
                 section_headers = [
-                    "Audit:",
-                    "Remediation:",
-                    "Default Value:",
+                    self.AUDIT_HEADER,
+                    self.REMEDIATION_HEADER,
+                    self.DEFAULT_VALUE_HEADER,
                     "CIS Controls:",
                 ]
                 header_found = any(header in next_text for header in section_headers)
@@ -320,97 +363,58 @@ class CISRobustExtractor:
         Returns dict with extracted fields.
         """
         text = block_data["full_text"]
-        sections: dict[str, Any] = {
-            "description": "",
-            "rationale": "",
-            "impact": "",
-            "audit": "",
-            "remediation": "",
-            "default_value": "",
-        }
-
-        # Map header variations to section keys
-        header_map = {
-            "description": ["Description:"],
-            "rationale": ["Rationale:"],
-            "impact": ["Impact:"],
-            "audit": ["Audit:"],
-            "remediation": ["Remediation:"],
-            "default_value": ["Default Value:"],
-        }
-
-        # Normalize newlines and split into lines
-        lines = text.split("\n")
-        current_section = None
-        current_content = []
-
-        for line in lines:
-            line_stripped = line.strip()
-
-            # Check if line contains a section header
-            found = False
-            for section_key, headers in header_map.items():
-                for header in headers:
-                    if line_stripped.startswith(header):
-                        # Save previous section content
-                        if current_section is not None:
-                            content = "\n".join(current_content).strip()
-                            sections[current_section] = content
-
-                        # Start new section
-                        current_section = section_key
-                        # Remove header from line to capture inline content
-                        remaining = line_stripped[len(header) :].strip()
-                        current_content = [remaining] if remaining else []
-                        found = True
-                        break
-                if found:
-                    break
-
-            if not found and current_section is not None:
-                # Continue accumulating content for current section
-                current_content.append(line_stripped)
-
-        # Save the last section
-        if current_section is not None:
-            content = "\n".join(current_content).strip()
-            sections[current_section] = content
-
-        # Fallback: if regex detection missed something, try regex as backup
+        sections: dict[str, Any] = {key: "" for key in self.HEADER_TO_SECTION.values()}
+        self._parse_sections_line_by_line(text, sections)
+        # Fallback: if line parsing missed something, try regex as backup
         # (only for sections that are still empty)
         if not sections["description"] or not sections["audit"]:
-            # Use regex patterns as fallback
-            section_patterns = {
-                "description": (
-                    r"Description:\s*\n(.*?)(?=\n\s*(?:Rationale:|Impact:|Audit:|"
-                    r"Remediation:|Default Value:|$))"
-                ),
-                "rationale": (
-                    r"Rationale:\s*\n(.*?)(?=\n\s*(?:Impact:|Audit:|Remediation:|"
-                    r"Default Value:|$))"
-                ),
-                "impact": (
-                    r"Impact:\s*\n(.*?)(?=\n\s*(?:Audit:|Remediation:|Default "
-                    r"Value:|$))"
-                ),
-                "audit": (
-                    r"Audit:\s*\n(.*?)(?=\n\s*(?:Remediation:|Default Value:|$))"
-                ),
-                "remediation": (r"Remediation:\s*\n(.*?)(?=\n\s*(?:Default Value:|$))"),
-                "default_value": (
-                    r"Default Value:\s*\n(.*?)(?=\n\s*(?:References:|Additional Information:|$))"
-                ),
-            }
-
-            for section_name, pattern in section_patterns.items():
-                if not sections[section_name]:
-                    match = re.search(pattern, text, re.DOTALL | re.IGNORECASE)
-                    if match:
-                        content = match.group(1).strip()
-                        content = re.sub(r"\s+", " ", content)
-                        sections[section_name] = content
-
+            self._fill_empty_sections_with_regex(text, sections)
         return sections
+
+    def _match_section_header(self, line_stripped: str) -> Optional[tuple[str, str]]:
+        """Return (section_key, remaining) if the line starts with a header."""
+        for header, section_key in self.HEADER_TO_SECTION.items():
+            if line_stripped.startswith(header):
+                remaining = line_stripped[len(header) :].strip()
+                return section_key, remaining
+        return None
+
+    def _save_section(
+        self,
+        sections: dict[str, Any],
+        current_section: Optional[str],
+        current_content: list[str],
+    ) -> None:
+        if current_section is not None:
+            sections[current_section] = "\n".join(current_content).strip()
+
+    def _parse_sections_line_by_line(
+        self, text: str, sections: dict[str, Any]
+    ) -> None:
+        current_section: Optional[str] = None
+        current_content: list[str] = []
+
+        for line in text.split("\n"):
+            line_stripped = line.strip()
+            header_match = self._match_section_header(line_stripped)
+            if header_match is not None:
+                self._save_section(sections, current_section, current_content)
+                current_section, remaining = header_match
+                current_content = [remaining] if remaining else []
+            elif current_section is not None:
+                current_content.append(line_stripped)
+
+        self._save_section(sections, current_section, current_content)
+
+    def _fill_empty_sections_with_regex(
+        self, text: str, sections: dict[str, Any]
+    ) -> None:
+        for section_name, pattern in self.FALLBACK_PATTERNS.items():
+            if sections[section_name]:
+                continue
+            match = re.search(pattern, text, re.DOTALL | re.IGNORECASE)
+            if match:
+                sections[section_name] = re.sub(r"\s+", " ", match.group(1).strip())
 
     def extract_recommendation(
         self, block_data: dict[str, Any]
@@ -522,39 +526,38 @@ class CISRobustExtractor:
             self.logger.error(f"Error saving to JSON: {e}")
             raise
 
+    # CISRecommendation attribute counted in the summary report.
+    SUMMARY_CONTENT_FIELDS = (
+        "description",
+        "rationale",
+        "impact",
+        "audit_procedure",
+        "remediation_procedure",
+    )
+
     def generate_summary_report(self):
         """Generate a summary report of the extraction process"""
         summary = {
             "total_recommendations": len(self.recommendations),
             "profiles": {},
             "sections_with_content": {
-                "description": 0,
-                "rationale": 0,
-                "impact": 0,
-                "audit_procedure": 0,
-                "remediation_procedure": 0,
+                field: 0 for field in self.SUMMARY_CONTENT_FIELDS
             },
         }
 
         for rec in self.recommendations:
-            # Count profiles
             summary["profiles"][rec.profile] = (
                 summary["profiles"].get(rec.profile, 0) + 1
             )
-
-            # Count sections with content
-            if rec.description and len(rec.description) > 10:
-                summary["sections_with_content"]["description"] += 1
-            if rec.rationale and len(rec.rationale) > 10:
-                summary["sections_with_content"]["rationale"] += 1
-            if rec.impact and len(rec.impact) > 10:
-                summary["sections_with_content"]["impact"] += 1
-            if rec.audit_procedure and len(rec.audit_procedure) > 10:
-                summary["sections_with_content"]["audit_procedure"] += 1
-            if rec.remediation_procedure and len(rec.remediation_procedure) > 10:
-                summary["sections_with_content"]["remediation_procedure"] += 1
+            self._count_summary_content(summary, rec)
 
         return summary
+
+    def _count_summary_content(self, summary: dict[str, Any], rec) -> None:
+        for field in self.SUMMARY_CONTENT_FIELDS:
+            value = getattr(rec, field, "")
+            if value and len(value) > 10:
+                summary["sections_with_content"][field] += 1
 
 
 def main():
